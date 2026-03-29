@@ -1,9 +1,10 @@
+import json
 import os
 from typing import Optional
 
+from dotenv import load_dotenv
+
 from .keyword_search import InvertedIndex
-from .query_enhancement import enhance_query
-from .reranking import rerank
 from .search_utils import (
     DEFAULT_ALPHA,
     DEFAULT_SEARCH_LIMIT,
@@ -12,11 +13,25 @@ from .search_utils import (
     format_search_result,
     load_movies,
 )
-from .semantic_search import ChunkedSemanticSearch
+
+MODEL = "gemma-3-27b-it"
+
+
+def _get_genai_client():
+    load_dotenv()
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY environment variable not set")
+
+    from google import genai
+
+    return genai.Client(api_key=api_key)
 
 
 class HybridSearch:
     def __init__(self, documents: list[dict]) -> None:
+        from .semantic_search import ChunkedSemanticSearch
+
         self.documents = documents
         self.semantic_search = ChunkedSemanticSearch()
         self.semantic_search.load_or_create_chunk_embeddings(documents)
@@ -218,18 +233,35 @@ def rrf_search_command(
     searcher = HybridSearch(movies)
 
     original_query = query
+
     enhanced_query = None
     if enhance:
+        from .query_enhancement import enhance_query
+
         enhanced_query = enhance_query(query, method=enhance)
         query = enhanced_query
 
     search_limit = limit * SEARCH_MULTIPLIER if rerank_method else limit
     results = searcher.rrf_search(query, k, search_limit)
 
+    # if rerank_method == "cross_encoder":
+    #     pairs = []
+    #     for doc in results:
+    #         pairs.append([query, f"{doc.get('title', '')} - {doc.get('document', '')}"])
+    #     from sentence_transformers import CrossEncoder
+    #     cross_encoder = CrossEncoder("cross-encoder/ms-marco-TinyBERT-L2-v2")
+    #     scores = cross_encoder.predict(pairs)
+    #     for i, doc in enumerate(results):
+    #         doc["cross_encoder_score"] = scores[i]
+
     reranked = False
     if rerank_method:
+        from .reranking import rerank
+
         results = rerank(query, results, method=rerank_method, limit=limit)
         reranked = True
+
+    # print("final results:", results)
 
     return {
         "original_query": original_query,
@@ -241,3 +273,37 @@ def rrf_search_command(
         "reranked": reranked,
         "results": results,
     }
+
+
+def evaluate_with_llm(query: str, results: list[dict]):
+    formatted_results = []
+    for i, result in enumerate(results, 1):
+        formatted_results.append(f"{i}. {result['title']}")
+
+    prompt = f"""Rate how relevant each result is to this query:
+
+    Query: "{query}"
+    Results: 
+    {chr(10).join(formatted_results)}
+
+    Rate each 0-3 where:
+    - 3: Highly relevant
+    - 2: Relevant
+    - 1: Marginally relevant
+    - 0: Not relevant
+    Do NOT give any numbers other than 0, 1, 2, or 3.
+
+    Return ONLY the scores in the same order you were given the documents. Return a valid JSON list, nothing else. For example:
+
+    [2, 0, 3, 2, 0, 1]"""
+    client = _get_genai_client()
+    response = client.models.generate_content(model=MODEL, contents=prompt)
+    ranking_text = (response.text or "").strip()
+    scores = json.loads(ranking_text)
+
+    if len(scores) == len(results):
+        return list(map(int, scores))
+
+    raise ValueError(
+        f"LLM response parsing error. Expected {len(results)} scores, got {len(scores)}. Response: {scores}"
+    )

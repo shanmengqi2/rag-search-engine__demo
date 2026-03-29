@@ -14,6 +14,21 @@ client = genai.Client(api_key=api_key)
 model = "gemma-3-27b-it"
 
 
+def llm_rerank_cross(query: str, documents: list[dict], limit: int = 5) -> list[dict]:
+    pairs = []
+    for doc in documents:
+        pairs.append(
+            [query, f"{doc.get('title', '')} - {doc.get('document', '')}"])
+    from sentence_transformers import CrossEncoder
+    cross_encoder = CrossEncoder("cross-encoder/ms-marco-TinyBERT-L2-v2")
+    scores = cross_encoder.predict(pairs)
+    for i, doc in enumerate(documents):
+        doc["cross_encoder_score"] = scores[i]
+    # sort by cross_encoder_score
+    documents.sort(key=lambda x: x["cross_encoder_score"], reverse=True)
+    return documents[:limit]
+
+
 def llm_rerank_batch(query: str, documents: list[dict], limit: int = 5) -> list[dict]:
     if not documents:
         return []
@@ -95,5 +110,7 @@ def rerank(
         return llm_rerank_individual(query, documents, limit)
     if method == "batch":
         return llm_rerank_batch(query, documents, limit)
+    if method == "cross_encoder":
+        return llm_rerank_cross(query, documents, limit)
     else:
         return documents[:limit]

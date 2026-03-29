@@ -1,9 +1,12 @@
 import argparse
 
+from sympy import false
+
 from lib.hybrid_search import (
     normalize_scores,
     rrf_search_command,
     weighted_search_command,
+    evaluate_with_llm
 )
 
 
@@ -57,6 +60,9 @@ def main() -> None:
     )
     rrf_parser.add_argument(
         "--limit", type=int, default=5, help="Number of results to return (default=5)"
+    )
+    rrf_parser.add_argument(
+        "--evaluate", action='store_true', help="use LLM to evaluate the results"
     )
 
     args = parser.parse_args()
@@ -126,6 +132,14 @@ def main() -> None:
                     print(f"   {', '.join(ranks)}")
                 print(f"   {res['document'][:100]}...")
                 print()
+
+            if args.evaluate:
+                print("LLM Evaluation (0-3 relevance scale):")
+
+                llm_scores = evaluate_with_llm(
+                    args.query, result["results"])
+                for i, (res, score) in enumerate(zip(result["results"], llm_scores), 1):
+                    print(f"{i}. {res['title']}: {score}/3")
         case _:
             parser.print_help()
 
